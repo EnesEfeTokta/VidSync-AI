@@ -1,9 +1,9 @@
 fastapi
-uvicorn
+uvicorn[standard]
 httpx
 pydantic
 pydantic-settings
-python-dotenv
+python-multipart
 openai-whisper
 numpy
 websockets

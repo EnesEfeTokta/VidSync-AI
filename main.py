@@ -1,4 +1,4 @@
-import os
+import asyncio
 import uuid
 import json
 import logging
@@ -6,12 +6,12 @@ import re
 from typing import List, Dict, Any, Optional, Tuple
 
 import httpx
-from pydantic import BaseModel, ValidationError, parse_obj_as
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, TypeAdapter, ValidationError
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 
 from config import ayarlar
 from logging_setup import loglamayi_kur
-from stt_service import StreamingSTTService
+from stt_service import StreamingSTTService, transcribe_audio_bytes
 
 loglamayi_kur()
 logger = logging.getLogger("ai-service")
@@ -79,19 +79,28 @@ class ChatbotQuery(BaseModel):
 class ChatbotResponse(BaseModel):
     response: str
 
+class TranscriptionResponse(BaseModel):
+    text: str
+
+
+_REMINDER_LIST_ADAPTER = TypeAdapter(List[Reminder])
+
+
 def parse_llm_response(llm_response_text: str) -> Tuple[str, List[Reminder]]:
     try:
-        json_match = re.search(r'\[.*\]', llm_response_text, re.DOTALL)
-        if not json_match:
-            return (llm_response_text.strip(), [])
-        
-        json_string = json_match.group(0)
-        summary = llm_response_text.replace(json_string, "").strip()
-        json_data = json.loads(json_string)
-        reminders = parse_obj_as(List[Reminder], json_data)
-        
-        return (summary, reminders)
-    except (json.JSONDecodeError, ValidationError):
+        matches = list(re.finditer(r'\[[\s\S]*?\]', llm_response_text))
+        for match in reversed(matches):
+            json_string = match.group(0)
+            try:
+                json_data = json.loads(json_string)
+                reminders = _REMINDER_LIST_ADAPTER.validate_python(json_data)
+                summary = (
+                    llm_response_text[:match.start()] + llm_response_text[match.end():]
+                ).strip()
+                return (summary, reminders)
+            except (json.JSONDecodeError, ValidationError):
+                continue
+
         return (llm_response_text.strip(), [])
     except Exception as e:
         logger.error(f"Ayrıştırma sırasında beklenmedik hata: {e}", exc_info=True)
@@ -227,22 +236,46 @@ async def chatbot_endpoint(payload: ChatbotQuery):
     llm_response = await generate_chatbot_response(payload.query, conversation_id)
     return ChatbotResponse(response=llm_response)
 
+@app.post("/transcribe", response_model=TranscriptionResponse, summary="Ses Dosyasını Metne Dönüştürür")
+async def transcribe_http_endpoint(
+    file: UploadFile = File(...),
+    language: Optional[str] = Form("tr-TR"),
+):
+    audio_bytes = await file.read()
+    if not audio_bytes:
+        return TranscriptionResponse(text="")
+
+    text = await asyncio.to_thread(
+        transcribe_audio_bytes,
+        audio_bytes,
+        file.filename or "chunk.webm",
+        language,
+    )
+    return TranscriptionResponse(text=text)
+
+
 @app.websocket("/transcribe")
 async def transcribe_endpoint(websocket: WebSocket):
     connection_id = str(uuid.uuid4())
     await websocket.accept()
     logger.info(f"WebSocket bağlantısı kuruldu: {connection_id}")
     stt_service = StreamingSTTService(model_name="tiny")
+    disconnected = False
     try:
         while True:
             audio_data = await websocket.receive_bytes()
-            transcribed_text = stt_service.process_audio_chunk(audio_data)
+            transcribed_text = await asyncio.to_thread(stt_service.process_audio_chunk, audio_data)
             if transcribed_text:
                 await websocket.send_json({"text": transcribed_text})
     except WebSocketDisconnect:
+        disconnected = True
         logger.warning(f"WebSocket bağlantısı istemci tarafından kapatıldı: {connection_id}")
     finally:
-        final_text = stt_service.finalize_stream()
-        if final_text:
-            await websocket.send_json({"text": final_text})
+        if not disconnected:
+            try:
+                final_text = await asyncio.to_thread(stt_service.finalize_stream)
+                if final_text:
+                    await websocket.send_json({"text": final_text})
+            except Exception:
+                pass
         logger.info(f"WebSocket bağlantısı sonlandırılıyor: {connection_id}")
