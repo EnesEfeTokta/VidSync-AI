@@ -9,6 +9,7 @@ services:
     restart: unless-stopped
     networks:
       - ai-network
+      - tunnel-net
 
   ai:
     build:
@@ -26,18 +27,10 @@ services:
     restart: unless-stopped
     networks:
       - ai-network
-
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    container_name: vidsync_ai_cloudflared
-    profiles: ["tunnel"]
-    restart: unless-stopped
-    command: tunnel run --token ${CLOUDFLARE_TUNNEL_TOKEN}
-    depends_on:
-      - ai
-    networks:
-      - ai-network
+      - tunnel-net
 
 networks:
   ai-network:
     driver: bridge
+  tunnel-net:
+    external: true
