@@ -122,14 +122,14 @@ def format_chat_history(payload: ChatPayload) -> str:
         chat_lines.append(f"{sender_name}: {message.message}")
     return "\n".join(chat_lines)
 
-async def generate_simple_summary_with_ollama(transcript: str, conversation_id: str) -> str:
+async def generate_simple_summary_with_ollama(transcript: str, conversation_id: str, model_override: Optional[str] = None) -> str:
     system_prompt = (
         "Sen uzman bir toplantı asistanısın. Lütfen aşağıdaki konuşmanın kısa ve profesyonel bir özetini çıkar. "
         "Özet, konuşmanın ana temalarını, önemli noktalarını ve sonuçlarını yansıtmalıdır."
     )
     full_prompt = f"{system_prompt}\n\n---\n\n{transcript}"
     ollama_url = ayarlar.OLLAMA_BASE_URL + "/generate"
-    model_name = ayarlar.OLLAMA_MODEL_ADI
+    model_name = model_override.strip() if model_override and model_override.strip() else ayarlar.OLLAMA_MODEL_ADI
     logger.info(f"Ollama'ya basit özet isteği gönderiliyor. conversationId: {conversation_id}")
     async with httpx.AsyncClient(timeout=300.0) as client:
         try:
@@ -223,7 +223,8 @@ async def summarize_chat_endpoint(payload: ChatPayload):
     formatted_chat = format_chat_history(payload)
     if not formatted_chat:
         raise HTTPException(status_code=400, detail="Geçerli bir sohbet geçmişi bulunamadı.")
-    simple_summary = await generate_simple_summary_with_ollama(formatted_chat, conversation_id)
+    model_override = payload.metadata.get("model") if payload.metadata else None
+    simple_summary = await generate_simple_summary_with_ollama(formatted_chat, conversation_id, model_override=model_override)
     return SimpleSummaryResponse(summary=simple_summary, participants=payload.participants)
 
 @app.post("/chatbot", response_model=ChatbotResponse, summary="VidSync Chatbot ile Etkileşime Girer")
