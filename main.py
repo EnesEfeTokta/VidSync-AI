@@ -137,6 +137,17 @@ async def generate_simple_summary_with_ollama(transcript: str, conversation_id: 
                 ollama_url,
                 json={"model": model_name, "prompt": full_prompt, "stream": False}
             )
+            if response.status_code == 404:
+                tags_resp = await client.get(ayarlar.OLLAMA_BASE_URL + "/tags")
+                if tags_resp.is_success:
+                    installed = tags_resp.json().get("models", [])
+                    if installed:
+                        fallback_model = installed[0].get("name")
+                        logger.warning(f"Model '{model_name}' bulunamadı, '{fallback_model}' ile devam ediliyor.")
+                        response = await client.post(
+                            ollama_url,
+                            json={"model": fallback_model, "prompt": full_prompt, "stream": False}
+                        )
             response.raise_for_status()
             response_data = response.json()
             summary_text = response_data.get("response", "").strip()
@@ -164,6 +175,17 @@ async def generate_summary_and_reminders(transcript: str, conversation_id: str) 
                 ollama_url,
                 json={"model": model_name, "prompt": full_prompt, "stream": False}
             )
+            if response.status_code == 404:
+                tags_resp = await client.get(ayarlar.OLLAMA_BASE_URL + "/tags")
+                if tags_resp.is_success:
+                    installed = tags_resp.json().get("models", [])
+                    if installed:
+                        fallback_model = installed[0].get("name")
+                        logger.warning(f"Model '{model_name}' bulunamadı, '{fallback_model}' ile devam ediliyor.")
+                        response = await client.post(
+                            ollama_url,
+                            json={"model": fallback_model, "prompt": full_prompt, "stream": False}
+                        )
             response.raise_for_status()
             response_data = response.json()
             return response_data.get("response", "").strip()
